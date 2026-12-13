@@ -1,0 +1,23 @@
+name: Template does not work
+description: A template fails to start or behaves wrongly
+labels: ["bug"]
+body:
+  - type: input
+    id: template
+    attributes:
+      label: Which template
+      placeholder: apps/miniflux
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: Include the command you ran and the error from docker compose logs.
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Docker and Compose versions
+      description: Output of docker --version and docker compose version.

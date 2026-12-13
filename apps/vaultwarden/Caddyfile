@@ -1,0 +1,3 @@
+{$VAULTWARDEN_DOMAIN} {
+	reverse_proxy vaultwarden:80
+}

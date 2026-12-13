@@ -1,0 +1,21 @@
+services:
+  stirling-pdf:
+    image: stirlingtools/stirling-pdf:latest
+    container_name: stirling-pdf
+    restart: unless-stopped
+    ports:
+      - "${STIRLING_PORT:-8080}:8080"
+    environment:
+      DISABLE_ADDITIONAL_FEATURES: "true"
+      LANGS: "${LANGS:-en_GB}"
+    volumes:
+      - stirling-tessdata:/usr/share/tessdata
+      - stirling-configs:/configs
+      - stirling-custom:/customFiles
+      - stirling-logs:/logs
+
+volumes:
+  stirling-tessdata:
+  stirling-configs:
+  stirling-custom:
+  stirling-logs:
