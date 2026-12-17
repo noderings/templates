@@ -19,6 +19,7 @@ This repo is for people who want to see what an app needs before they pick a ser
 | [Miniflux](apps/miniflux) | 1 vCPU, 1 GB RAM | [![Deploy on NodeRings](https://noderings.com/badges/deploy-on-noderings.svg)](https://noderings.com/deploy/miniflux) |
 | [linkding](apps/linkding) | 1 vCPU, 512 MB RAM | [![Deploy on NodeRings](https://noderings.com/badges/deploy-on-noderings.svg)](https://noderings.com/deploy/linkding) |
 | [Gitea](apps/gitea) | 1 vCPU, 1 GB RAM | [![Deploy on NodeRings](https://noderings.com/badges/deploy-on-noderings.svg)](https://noderings.com/deploy/gitea) |
+| [ntfy](apps/ntfy) | 1 vCPU, 1 GB RAM | [![Deploy on NodeRings](https://noderings.com/badges/deploy-on-noderings.svg)](https://noderings.com/deploy/ntfy) |
 | [Memos](apps/memos) | 1 vCPU, 512 MB RAM | [![Deploy on NodeRings](https://noderings.com/badges/deploy-on-noderings.svg)](https://noderings.com/deploy/memos) |
 | [Mealie](apps/mealie) | 1 vCPU, 1 GB RAM | [![Deploy on NodeRings](https://noderings.com/badges/deploy-on-noderings.svg)](https://noderings.com/deploy/mealie) |
 | [Stirling PDF](apps/stirling-pdf) | 2 vCPU, 2 GB RAM | [![Deploy on NodeRings](https://noderings.com/badges/deploy-on-noderings.svg)](https://noderings.com/deploy/stirling-pdf) |

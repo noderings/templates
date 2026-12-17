@@ -1,0 +1,219 @@
+#cloud-config
+hostname: {{ vm.hostname | default(vm.name) }}
+
+ssh_deletekeys: false
+ssh_genkeytypes: [rsa, ecdsa, ed25519]
+disable_root: false
+{% if vm.hashed_passwd is defined and vm.hashed_passwd %}
+ssh_pwauth: true
+{% endif %}
+
+{% if vm.hashed_passwd is defined and vm.hashed_passwd or (vm.ssh_keys is defined and vm.ssh_keys) %}
+users:
+  - name: root
+{% if vm.hashed_passwd is defined and vm.hashed_passwd %}
+    lock_passwd: false
+    hashed_passwd: {{ vm.hashed_passwd | tojson }}
+{% else %}
+    lock_passwd: true
+{% endif %}
+{% if vm.ssh_keys is defined and vm.ssh_keys %}
+    ssh_authorized_keys:
+{% for key in vm.ssh_keys %}
+      - {{ key }}
+{% endfor %}
+{% endif %}
+{% endif %}
+
+manage_etc_hosts: true
+package_update: true
+
+packages:
+  - ca-certificates
+  - curl
+  - gnupg
+
+write_files:
+{% if vm.hashed_passwd is defined and vm.hashed_passwd %}
+  - path: /etc/ssh/sshd_config.d/99-nrings-root-password.conf
+    permissions: "0644"
+    content: |
+      PermitRootLogin yes
+      PasswordAuthentication yes
+{% endif %}
+  - path: /opt/noderings/ntfy/docker-compose.yml
+    permissions: "0644"
+    content: |
+      services:
+        ntfy:
+          image: binwiederhier/ntfy:latest
+          restart: unless-stopped
+          command: serve
+          ports:
+            - "80:80"
+          env_file: .env
+          volumes:
+            - ntfy_data:/var/lib/ntfy
+      volumes:
+        ntfy_data:
+  - path: /etc/systemd/system/noderings-ntfy.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=NodeRings ntfy (Docker Compose)
+      After=docker.service network-online.target
+      Wants=network-online.target
+      Requires=docker.service
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      WorkingDirectory=/opt/noderings/ntfy
+      ExecStart=/usr/bin/docker compose up -d
+      ExecStop=/usr/bin/docker compose stop
+      TimeoutStartSec=0
+
+      [Install]
+      WantedBy=multi-user.target
+  - path: /var/lib/cloud/scripts/per-instance/01-noderings-ntfy.sh
+    permissions: "0755"
+    content: |
+      #!/bin/bash
+      set -euo pipefail
+      # First boot only. Reboots: docker enable + restart:unless-stopped + noderings-ntfy.service.
+      # Ubuntu 26.04 cloud images ship 60-cloudimg-settings.conf with
+      # PasswordAuthentication no, which wins over ssh_pwauth unless removed.
+{% if vm.hashed_passwd is defined and vm.hashed_passwd %}
+      rm -f /etc/ssh/sshd_config.d/50-cloud-init.conf /etc/ssh/sshd_config.d/60-cloudimg-settings.conf
+      systemctl try-reload-or-restart sshd 2>/dev/null || systemctl try-reload-or-restart ssh 2>/dev/null || true
+{% endif %}
+      STAMP=/var/lib/noderings/ntfy-installed
+      if [[ -f "$STAMP" ]]; then
+        exit 0
+      fi
+
+      APP_DIR=/opt/noderings/ntfy
+      mkdir -p /var/lib/noderings "$APP_DIR"
+
+      install -m 0755 -d /etc/apt/keyrings
+      # DNS is often not ready when per-instance scripts start.
+      for _ in $(seq 1 24); do
+        if curl -fsSL https://download.docker.com/linux/ubuntu/gpg | gpg --batch --yes --dearmor -o /etc/apt/keyrings/docker.gpg; then
+          break
+        fi
+        sleep 5
+      done
+      test -s /etc/apt/keyrings/docker.gpg
+      chmod a+r /etc/apt/keyrings/docker.gpg
+      . /etc/os-release
+      echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu ${VERSION_CODENAME} stable" > /etc/apt/sources.list.d/docker.list
+      apt-get update
+      apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+      systemctl enable --now docker
+
+      # Prefer live guest IP (VirtFusion userdata may compile a placeholder).
+      IPV4="$(hostname -I 2>/dev/null | awk '{print $1}')"
+      if [[ -z "$IPV4" ]]; then
+        IPV4="{{ vm_network.ipv4_address | default('') }}"
+      fi
+      if [[ -z "$IPV4" ]]; then
+        IPV4="localhost"
+      fi
+
+      if [[ ! -f "$APP_DIR/.env" ]]; then
+        ADMIN_PASS="$(openssl rand -hex 10)Aa1!"
+        cat > "$APP_DIR/.env" <<ENVEOF
+      NTFY_BASE_URL=http://${IPV4}
+      NTFY_LISTEN_HTTP=:80
+      NTFY_CACHE_FILE=/var/lib/ntfy/cache.db
+      NTFY_AUTH_FILE=/var/lib/ntfy/auth.db
+      NTFY_AUTH_DEFAULT_ACCESS=deny-all
+      NTFY_ENABLE_LOGIN=true
+      NTFY_REQUIRE_LOGIN=true
+      NTFY_ATTACHMENT_CACHE_DIR=/var/lib/ntfy/attachments
+      ADMIN_USER=admin
+      ADMIN_PASS='${ADMIN_PASS}'
+      ENVEOF
+        chmod 600 "$APP_DIR/.env"
+      fi
+
+      cd "$APP_DIR"
+      pulled=0
+      for _ in $(seq 1 8); do
+        if docker compose pull; then
+          pulled=1
+          break
+        fi
+        sleep 10
+      done
+      test "$pulled" = 1
+      docker compose up -d
+
+      SITE_URL="http://${IPV4}/"
+      # shellcheck disable=SC1091
+      set -a
+      source "$APP_DIR/.env"
+      set +a
+      if [[ -n "$IPV4" && "$IPV4" != "localhost" ]]; then
+        sed -i "s|^NTFY_BASE_URL=.*|NTFY_BASE_URL=http://${IPV4}|" "$APP_DIR/.env" || true
+        cd "$APP_DIR" && docker compose up -d >/dev/null 2>&1 || true
+      fi
+      set +e
+      ok=0
+      for _ in $(seq 1 60); do
+        code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 8 http://127.0.0.1/v1/health 2>/dev/null || echo 000)"
+        echo "health=${code}" >> /tmp/ntfy-admin.log
+        if [[ "$code" == "200" ]]; then
+          # Create admin once auth DB exists (server creates auth.db on first serve).
+          docker compose exec -T -e NTFY_PASSWORD="${ADMIN_PASS}" ntfy \
+            ntfy user add --role=admin "${ADMIN_USER:-admin}" >> /tmp/ntfy-admin.log 2>&1 || true
+          # Anonymous publish must be forbidden.
+          anon="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 8 -d 'probe' http://127.0.0.1/noderings-probe 2>/dev/null || echo 000)"
+          auth="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 8 -u "${ADMIN_USER:-admin}:${ADMIN_PASS}" -d 'probe-ok' http://127.0.0.1/noderings-probe 2>/dev/null || echo 000)"
+          echo "anon=${anon} auth=${auth}" >> /tmp/ntfy-admin.log
+          if [[ "$anon" == "403" && ( "$auth" == "200" || "$auth" == "201" ) ]]; then
+            ok=1
+            break
+          fi
+        fi
+        sleep 3
+      done
+      {
+        echo "ntfy_admin_user=${ADMIN_USER:-admin}"
+        echo "ntfy_admin_pass=${ADMIN_PASS}"
+        echo "site_url=${SITE_URL}"
+        if [[ "$ok" -eq 1 ]]; then
+          echo "ntfy_install=ok"
+          echo "note=ntfy is ready at ${SITE_URL}. Sign in with ntfy_admin_user / ntfy_admin_pass. Anonymous publish is denied."
+        else
+          echo "ntfy_install=failed"
+          echo "note=ntfy may still be starting. See /tmp/ntfy-admin.log and docker compose logs in /opt/noderings/ntfy."
+        fi
+      } > /root/.noderings_password
+      chmod 600 /root/.noderings_password
+      set -e
+
+      systemctl daemon-reload
+      systemctl enable --now noderings-ntfy.service
+
+      cat > /etc/update-motd.d/99-noderings-instant-app <<MOTD
+      #!/bin/sh
+      echo ""
+      echo "NodeRings Instant App: ntfy"
+      echo "--------------------------------"
+      echo "UI: http://${IPV4}/"
+      echo "App credentials: cat /root/.noderings_password"
+      echo "Compose: cd /opt/noderings/ntfy && docker compose ps"
+      echo "Security: change the app admin password and SSH credentials after first login."
+      echo ""
+      MOTD
+      chmod +x /etc/update-motd.d/99-noderings-instant-app
+
+      touch "$STAMP"
+
+runcmd:
+{% if vm.hashed_passwd is defined and vm.hashed_passwd %}
+  - rm -f /etc/ssh/sshd_config.d/50-cloud-init.conf /etc/ssh/sshd_config.d/60-cloudimg-settings.conf
+  - systemctl try-reload-or-restart sshd 2>/dev/null || systemctl try-reload-or-restart ssh 2>/dev/null || true
+{% endif %}
+  - bash /var/lib/cloud/scripts/per-instance/01-noderings-ntfy.sh
